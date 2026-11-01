@@ -12,7 +12,7 @@
 //! 5. Deliver family seed (encrypted to enrollee's WG public key)
 //! 6. Call `mesh.enroll` for BTSP-verified genetic enrollment
 //!
-//! This runs on the hub gate (golgiBody) and is the WAN-reachable entry point
+//! This runs on the hub gate (sovereign gate) and is the WAN-reachable entry point
 //! for K-Derm inward trust escalation.
 
 mod forgejo;
