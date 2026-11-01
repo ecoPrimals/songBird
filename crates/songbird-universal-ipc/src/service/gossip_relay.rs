@@ -590,7 +590,7 @@ impl IpcServiceHandler {
     /// {
     ///   "schema": "ecoPrimals/communal-immunity/v1",
     ///   "pool_size": 3,
-    ///   "nodes": ["sporeGate", "golgiBody", "northGate"],
+    ///   "nodes": ["sporeGate", "sovereign gate", "northGate"],
     ///   "merged_clusters": [...],
     ///   "cluster_overlap": {...},
     ///   "coverage": {...}
