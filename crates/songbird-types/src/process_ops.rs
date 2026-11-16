@@ -62,11 +62,33 @@ pub fn is_process_running(pid: u32) -> bool {
         kill_zero_check(pid)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        tasklist_check(pid)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         warn!("Process existence check not implemented on this platform, assuming running");
         true
+    }
+}
+
+#[cfg(windows)]
+fn tasklist_check(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")),
+        Err(e) => {
+            warn!("tasklist unavailable ({e}), assuming PID {pid} running");
+            true
+        }
     }
 }
 
