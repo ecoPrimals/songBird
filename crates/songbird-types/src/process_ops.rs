@@ -84,7 +84,11 @@ fn tasklist_check(pid: u32) -> bool {
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
-        Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")),
+        Ok(out) => {
+            // Windows reuses pids across reboots; only a songbird image counts.
+            let line = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            line.contains(&format!("\"{pid}\"")) && line.starts_with("\"songbird")
+        }
         Err(e) => {
             warn!("tasklist unavailable ({e}), assuming PID {pid} running");
             true
