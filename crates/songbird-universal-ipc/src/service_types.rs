@@ -210,6 +210,11 @@ pub struct CapabilityCallParams {
     /// Default: `"any"`.
     #[serde(default = "default_routing")]
     pub routing: String,
+    /// The gate that must serve the call, by its device name in the family (e.g.
+    /// `"eastGate"`). Absent: this gate first and then, with routing `"any"`, whichever
+    /// peer has the capability.
+    #[serde(default)]
+    pub gate: Option<String>,
 }
 
 fn default_routing() -> String {

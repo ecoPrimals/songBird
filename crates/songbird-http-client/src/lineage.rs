@@ -386,6 +386,17 @@ pub struct VerifiedPeer {
     pub public_key: String,
 }
 
+/// A family peer that proved itself at an address this node dialled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvenPeer {
+    /// Device name from the peer's certificate.
+    pub device_id: String,
+    /// The address it proved itself at.
+    pub addr: SocketAddr,
+    /// How long ago that was.
+    pub age: Duration,
+}
+
 /// What the gate decided about one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -414,6 +425,8 @@ pub struct LineageGate<C> {
     crypto: C,
     seen: Mutex<HashMap<String, Instant>>,
     good_certs: Mutex<HashMap<String, Instant>>,
+    /// Family devices by name: where each last proved itself to us, and when.
+    proven: Mutex<HashMap<String, (SocketAddr, Instant)>>,
 }
 
 impl<C: LineageCrypto> LineageGate<C> {
@@ -425,6 +438,7 @@ impl<C: LineageCrypto> LineageGate<C> {
             crypto,
             seen: Mutex::new(HashMap::new()),
             good_certs: Mutex::new(HashMap::new()),
+            proven: Mutex::new(HashMap::new()),
         }
     }
 
@@ -450,6 +464,42 @@ impl<C: LineageCrypto> LineageGate<C> {
     #[must_use]
     pub const fn can_prove(&self) -> bool {
         self.config.certificate.is_some()
+    }
+
+    /// This node's device name in the family, if it has a certificate.
+    #[must_use]
+    pub fn device_id(&self) -> Option<&str> {
+        self.config.certificate.as_ref()?.get("child_device_id")?.as_str()
+    }
+
+    /// The family device called `name`, if it has proved itself at an address we dialled.
+    ///
+    /// This is the family's own directory: a name in it is the name in a certificate the
+    /// anchor vouches for, not a name a peer announced. The exact name wins; failing that,
+    /// a name that differs only in letter case, if exactly one device has it.
+    #[must_use]
+    pub fn proven_peer(&self, name: &str) -> Option<ProvenPeer> {
+        let proven = self.proven.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = proven.get_key_value(name).or_else(|| {
+            let mut alike = proven.iter().filter(|(device, _)| device.eq_ignore_ascii_case(name));
+            alike.next().filter(|_| alike.next().is_none())
+        })?;
+        let (device_id, (addr, at)) = found;
+        Some(ProvenPeer { device_id: device_id.clone(), addr: *addr, age: at.elapsed() })
+    }
+
+    /// The names of the family devices that have proved themselves to this node.
+    #[must_use]
+    pub fn proven_devices(&self) -> Vec<String> {
+        let proven = self.proven.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut names: Vec<String> = proven.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    /// Drop a device from the directory (its address no longer answers as that device).
+    pub fn forget_peer(&self, device_id: &str) {
+        self.proven.lock().unwrap_or_else(PoisonError::into_inner).remove(device_id);
     }
 
     /// Whether this node can check a peer's membership (it has the family's public key).
@@ -945,7 +995,15 @@ impl<C: LineageCrypto> LineageGate<C> {
         nonce: &str,
     ) -> Result<VerifiedPeer, String> {
         let proof = answer.get("proof").ok_or("the peer sent no proof")?;
-        self.verify_proof(proof, ProofKind::Challenge, &addr_text(dialled), nonce).await
+        let peer =
+            self.verify_proof(proof, ProofKind::Challenge, &addr_text(dialled), nonce).await?;
+        // The one moment a device name and an address are known to belong together: the
+        // device signed our fresh nonce for the very address we dialled.
+        self.proven
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(peer.device_id.clone(), (dialled, Instant::now()));
+        Ok(peer)
     }
 }
 
@@ -1736,6 +1794,48 @@ mod tests {
             Decision::Allow
         );
         assert_eq!(p, json!({}), "the proof field is removed even when the gate is off");
+    }
+
+    #[tokio::test]
+    async fn a_device_that_proves_itself_at_an_address_is_found_by_its_name() {
+        let north = node("root", "north", "northGate", GateMode::Enforce);
+        let east = node("root", "east", "eastGate", GateMode::Enforce);
+        let stranger = node("other-root", "east", "eastGate", GateMode::Enforce);
+        let at = addr("192.0.2.10:7700");
+        assert_eq!(north.device_id(), Some("northGate"));
+        assert!(north.proven_peer("eastGate").is_none(), "nobody has proved anything yet");
+
+        // A device of another family that calls itself eastGate is not written down.
+        let nonce = new_nonce();
+        let answer = stranger.answer_prove(&json!({"nonce": nonce}), at).await.unwrap();
+        assert!(north.check_prove_answer(&answer, at, &nonce).await.is_err());
+        // Nor is eastGate's answer when it was made for another address than the one dialled.
+        let nonce = new_nonce();
+        let answer =
+            east.answer_prove(&json!({"nonce": nonce}), addr("192.0.2.99:7700")).await.unwrap();
+        assert!(north.check_prove_answer(&answer, at, &nonce).await.is_err());
+        assert!(north.proven_devices().is_empty(), "a failed proof names nobody");
+
+        // eastGate signs our nonce for the address we dialled: now the name has an address.
+        let nonce = new_nonce();
+        let answer = east.answer_prove(&json!({"nonce": nonce}), at).await.unwrap();
+        north.check_prove_answer(&answer, at, &nonce).await.unwrap();
+        let found = north.proven_peer("eastGate").unwrap();
+        assert_eq!((found.device_id.as_str(), found.addr), ("eastGate", at));
+        assert!(found.age < Duration::from_secs(5));
+        assert_eq!(north.proven_peer("eastgate").unwrap().device_id, "eastGate", "case-blind");
+        assert!(north.proven_peer("westGate").is_none());
+        assert_eq!(north.proven_devices(), vec![String::from("eastGate")]);
+
+        // It proves itself again somewhere else: the later address stands.
+        let moved = addr("192.0.2.11:7700");
+        let nonce = new_nonce();
+        let answer = east.answer_prove(&json!({"nonce": nonce}), moved).await.unwrap();
+        north.check_prove_answer(&answer, moved, &nonce).await.unwrap();
+        assert_eq!(north.proven_peer("eastGate").unwrap().addr, moved);
+
+        north.forget_peer("eastGate");
+        assert!(north.proven_peer("eastGate").is_none());
     }
 
     #[tokio::test]

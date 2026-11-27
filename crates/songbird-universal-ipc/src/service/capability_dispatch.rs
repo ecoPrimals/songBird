@@ -114,7 +114,7 @@ impl IpcServiceHandler {
     /// 3. If local: connects to the provider's UDS socket and forwards the operation
     /// 4. If not local and routing is `"any"`: attempts remote dispatch via mesh peer
     pub(super) async fn handle_capability_call(&self, params: Value) -> Result<Value, String> {
-        let call: CapabilityCallParams =
+        let mut call: CapabilityCallParams =
             serde_json::from_value(params).map_err(|e| format!("Invalid params: {e}"))?;
 
         // Routing validation: only explicit values accepted (pen finding: capability-escalation)
@@ -142,8 +142,27 @@ impl IpcServiceHandler {
             capability = %call.capability,
             operation = %call.operation,
             routing = %call.routing,
+            gate = call.gate.as_deref().unwrap_or("-"),
             "capability.call dispatch"
         );
+
+        // A call that names another gate is for that gate alone: no local provider, no
+        // proxy route and no other peer may answer in its place.
+        if let Some(name) = call.gate.as_deref().filter(|name| !Self::is_this_gate(name)) {
+            if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+                return Err(String::from("Invalid gate name"));
+            }
+            if call.routing == "local" {
+                return Err(format!(
+                    "The call names gate '{name}' but routing=local keeps it on this gate"
+                ));
+            }
+            return self.forward_to_named_gate(name, &call).await;
+        }
+        // And a call that names this gate is served here or not at all.
+        if call.gate.is_some() {
+            call.routing = String::from("local");
+        }
 
         let registry = self.registry.read().await;
         if let Some((primal_id, entry)) = registry.resolve_by_capability(&call.capability).await {

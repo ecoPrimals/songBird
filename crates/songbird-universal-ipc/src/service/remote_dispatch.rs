@@ -12,10 +12,134 @@
 
 use super::{CapabilityCallParams, CapabilityCallResult, IpcServiceHandler};
 use serde_json::Value;
+use songbird_http_client::lineage;
 use songbird_types::defaults::timeouts::DEFAULT_SOCKET_IO_TIMEOUT;
+use std::net::SocketAddr;
+use std::time::Duration;
 use tracing::{debug, info, warn};
 
+/// How long a gate's proof at its address is taken on trust before a call that names the
+/// gate asks it to prove itself again.
+const GATE_PROOF_FRESH: Duration = Duration::from_secs(60);
+
+/// The address a JSON-RPC URL points at, as a lineage proof names it. `None` for a host
+/// name: a proof is made for an address.
+pub(super) fn proof_audience(uri: &hyper::Uri) -> Option<String> {
+    let ip: std::net::IpAddr = uri.host()?.trim_matches(['[', ']']).parse().ok()?;
+    Some(lineage::addr_text(SocketAddr::new(ip, uri.port_u16()?)))
+}
+
+/// A named gate's answer to `capability.call`, as this gate hands it on: the provider that
+/// served it there, the gate's name, and the provider's result (not a result in a result).
+fn named_gate_result(device: &str, answer: Value) -> CapabilityCallResult {
+    let served_by = answer.get("provider").and_then(Value::as_str).map(str::to_string);
+    match (served_by, answer.get("result")) {
+        (Some(provider), Some(result)) if answer.get("gate").is_some() => CapabilityCallResult {
+            provider,
+            gate: device.to_string(),
+            result: result.clone(),
+        },
+        _ => CapabilityCallResult {
+            provider: format!("remote:{device}"),
+            gate: device.to_string(),
+            result: answer,
+        },
+    }
+}
+
 impl IpcServiceHandler {
+    /// Whether `name` means the gate this songBird runs on.
+    pub(super) fn is_this_gate(name: &str) -> bool {
+        name == "local"
+            || lineage::gate().device_id().is_some_and(|own| own.eq_ignore_ascii_case(name))
+    }
+
+    /// Send a capability call to the gate called `name`, and to no other.
+    ///
+    /// With the lineage gate on, `name` is a device name in the family and the address is
+    /// the one that device last proved itself at. The call goes out with this gate's own
+    /// proof (see [`Self::http_post_jsonrpc`]), so the far door serves it.
+    pub(super) async fn forward_to_named_gate(
+        &self,
+        name: &str,
+        call: &CapabilityCallParams,
+    ) -> Result<Value, String> {
+        let (device, addr) = self.resolve_named_gate(name).await?;
+        let endpoint = songbird_types::constants::jsonrpc_endpoint_url(&addr);
+        let answer = self
+            .forward_to_remote_tcp(&endpoint, call)
+            .await
+            .map_err(|e| format!("gate '{device}': {e}"))?;
+        serde_json::to_value(named_gate_result(&device, answer))
+            .map_err(|e| format!("Serialization error: {e}"))
+    }
+
+    /// Where the gate called `name` is: its device name and its address.
+    async fn resolve_named_gate(&self, name: &str) -> Result<(String, SocketAddr), String> {
+        let gate = lineage::gate();
+        if gate.mode() == lineage::GateMode::Off {
+            // No family to prove: the mesh's own name for the peer is all there is.
+            use songbird_types::defaults::ports::DEFAULT_HTTP_PORT;
+            let mesh_guard = self.mesh_handler.mesh().await;
+            let mesh = mesh_guard.as_ref().ok_or_else(|| {
+                format!("gate '{name}': the lineage gate is off and the mesh is not initialized")
+            })?;
+            let path = mesh
+                .get_best_path(name)
+                .await
+                .ok_or_else(|| format!("gate '{name}' is not a reachable mesh peer"))?;
+            let addr = path.endpoint_type.socket_addr().or_else(|| {
+                path.endpoint_type.address().map(|ip| SocketAddr::new(ip, DEFAULT_HTTP_PORT))
+            });
+            return addr
+                .map(|addr| (name.to_string(), addr))
+                .ok_or_else(|| format!("gate '{name}' has no address on the mesh"));
+        }
+
+        let Some(peer) = gate.proven_peer(name) else {
+            let known = gate.proven_devices();
+            return Err(format!(
+                "gate '{name}' has not proved the family to this gate (proven so far: {})",
+                if known.is_empty() { String::from("none") } else { known.join(", ") }
+            ));
+        };
+        if peer.age > GATE_PROOF_FRESH {
+            let now = self.challenge_gate(peer.addr).await.map_err(|e| {
+                format!("gate '{}' no longer proves the family at its address: {e}", peer.device_id)
+            })?;
+            if now != peer.device_id {
+                gate.forget_peer(&peer.device_id);
+                return Err(format!(
+                    "the address of gate '{}' now answers as '{now}'",
+                    peer.device_id
+                ));
+            }
+        }
+        Ok((peer.device_id, peer.addr))
+    }
+
+    /// Ask the songBird at `addr` to prove the family: it signs our fresh nonce for the
+    /// address we dialled. Returns its device name.
+    async fn challenge_gate(&self, addr: SocketAddr) -> Result<String, String> {
+        let nonce = lineage::new_nonce();
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": lineage::METHOD_PROVE,
+            "params": { "nonce": nonce },
+            "id": 1
+        });
+        let endpoint = songbird_types::constants::jsonrpc_endpoint_url(&addr);
+        let response = self.http_post_jsonrpc(&endpoint, &request).await?;
+        if let Some(error) = response.get("error").filter(|e| !e.is_null()) {
+            return Err(format!(
+                "it refused to prove: {}",
+                error.get("message").and_then(Value::as_str).unwrap_or("error")
+            ));
+        }
+        let answer = response.get("result").ok_or("it gave no answer")?;
+        lineage::gate().check_prove_answer(answer, addr, &nonce).await.map(|peer| peer.device_id)
+    }
+
     /// Dispatch a capability call to a remote gate via mesh.
     ///
     /// Resolution strategy:
@@ -319,6 +443,10 @@ impl IpcServiceHandler {
     ///
     /// Uses hyper for HTTP/1.1 transport — the remote peer is an axum server,
     /// not a raw NDJSON stream.
+    ///
+    /// The request goes out with this gate's lineage proof, made for the peer's address and
+    /// for this very method and params. A peer with its lineage gate on serves nothing but
+    /// its public methods without one. A gate outside any family attaches nothing.
     pub(super) async fn http_post_jsonrpc(
         &self,
         url: &str,
@@ -330,11 +458,18 @@ impl IpcServiceHandler {
         use hyper_util::client::legacy::Client;
         use hyper_util::rt::TokioExecutor;
 
-        let body_bytes =
-            serde_json::to_vec(request).map_err(|e| format!("Serialization error: {e}"))?;
-
         let uri: hyper::Uri =
             url.parse().map_err(|e| format!("Invalid endpoint URI '{url}': {e}"))?;
+
+        let mut request = request.clone();
+        if let Some(audience) = proof_audience(&uri)
+            && let Err(e) = lineage::gate().attach_to_rpc(&mut request, &audience).await
+        {
+            debug!(url = %url, error = %e, "No lineage proof attached to the outgoing call");
+        }
+
+        let body_bytes =
+            serde_json::to_vec(&request).map_err(|e| format!("Serialization error: {e}"))?;
 
         let http_request = Request::builder()
             .method(hyper::Method::POST)
@@ -401,15 +536,39 @@ impl IpcServiceHandler {
             "relay.forward: routing envelope to remote gate"
         );
 
-        let call = CapabilityCallParams {
-            capability: capability.to_string(),
-            operation: String::from("forward"),
-            params: serde_json::from_str(payload_str)
-                .unwrap_or_else(|_| serde_json::json!({ "_raw_payload": payload_str })),
-            routing: "any".to_string(),
+        // A payload that is itself a JSON-RPC request names the operation and its params.
+        let payload: Value = serde_json::from_str(payload_str)
+            .unwrap_or_else(|_| serde_json::json!({ "_raw_payload": payload_str }));
+        let (operation, call_params) = match payload.get("method").and_then(Value::as_str) {
+            Some(method) => {
+                (method.to_string(), payload.get("params").cloned().unwrap_or(Value::Null))
+            }
+            None => (String::from("forward"), payload),
         };
 
-        match self.forward_to_remote_gate(&call).await {
+        let call = CapabilityCallParams {
+            capability: capability.to_string(),
+            operation,
+            params: call_params,
+            routing: "any".to_string(),
+            gate: Some(peer_id.to_string()),
+        };
+
+        // The envelope is addressed: it goes to `peer_id`, not to whichever peer has the
+        // capability. An envelope addressed to this gate is served here.
+        let delivery = if Self::is_this_gate(peer_id) {
+            self.handle_capability_call(serde_json::json!({
+                "capability": call.capability,
+                "operation": call.operation,
+                "params": call.params,
+                "routing": "local",
+            }))
+            .await
+        } else {
+            self.forward_to_named_gate(peer_id, &call).await
+        };
+
+        match delivery {
             Ok(result) => {
                 info!(peer = %peer_id, "relay.forward: delivery successful");
                 Ok(result)

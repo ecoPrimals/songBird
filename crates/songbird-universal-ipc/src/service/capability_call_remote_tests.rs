@@ -140,7 +140,199 @@ fn sample_call(capability: &str) -> CapabilityCallParams {
         operation: String::from("test.op"),
         params: json!({ "k": 1 }),
         routing: String::from("any"),
+        gate: None,
     }
+}
+
+// ── a call that names its gate ────────────────────────────────────────
+//
+// These run with no family in the environment (lineage gate off), so a gate's name is the
+// mesh's name for the peer. With a family, the name is a device name whose address was
+// proved to the lineage gate (`lineage::tests`, and the two-gate rehearsal).
+
+#[tokio::test]
+async fn a_call_that_names_a_gate_goes_to_that_gate_and_no_other() {
+    let h = ipc_handler();
+    let other_calls = Arc::new(Mutex::new(Vec::new()));
+    let named_calls = Arc::new(Mutex::new(Vec::new()));
+    // Both peers have the capability; the first would win a search by capability.
+    let other = MockRemoteGate::spawn(
+        Some(json!({ "capabilities": ["storage.list"] })),
+        json!({ "from": "other" }),
+        Some(Arc::clone(&other_calls)),
+    )
+    .await;
+    let named = MockRemoteGate::spawn(
+        Some(json!({ "capabilities": ["storage.list"] })),
+        json!({ "from": "named" }),
+        Some(Arc::clone(&named_calls)),
+    )
+    .await;
+    h.test_init_mesh_with_peers(
+        "gate-n",
+        &[
+            (String::from("other-gate"), other.addr(), true),
+            (String::from("named-gate"), named.addr(), true),
+        ],
+    )
+    .await;
+
+    let result = h
+        .handle_capability_call(json!({
+            "capability": "storage.list",
+            "operation": "storage.list",
+            "params": { "family_id": "default" },
+            "gate": "named-gate",
+        }))
+        .await
+        .expect("the named gate serves the call");
+
+    // The provider's answer comes back once, under the far provider's name and the gate's.
+    assert_eq!(result["gate"], "named-gate");
+    assert_eq!(result["provider"], "remote-mock");
+    assert_eq!(result["result"], json!({ "from": "named" }));
+    assert_eq!(other.connection_count(), 0, "the other gate is not even dialled");
+    assert!(other_calls.lock().await.is_empty());
+    let seen = named_calls.lock().await;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["operation"], "storage.list");
+    assert_eq!(seen[0]["params"], json!({ "family_id": "default" }));
+    assert_eq!(seen[0]["routing"], "local", "the far gate serves it itself or not at all");
+    assert!(seen[0].get("gate").is_none(), "the far gate is not told to forward it again");
+}
+
+#[tokio::test]
+async fn a_call_that_names_an_unknown_gate_fails_and_reaches_nobody() {
+    let h = ipc_handler();
+    let peer =
+        MockRemoteGate::spawn(Some(json!({ "capabilities": ["cap"] })), json!({}), None).await;
+    h.test_init_mesh_with_peers("gate-n", &[(String::from("known-gate"), peer.addr(), true)]).await;
+
+    let err = h
+        .handle_capability_call(json!({"capability": "cap", "operation": "op", "gate": "nowhere"}))
+        .await
+        .expect_err("an unknown gate cannot serve");
+    assert!(err.contains("'nowhere'"), "unexpected: {err}");
+    assert_eq!(peer.connection_count(), 0, "no other gate answers in its place");
+
+    for bad in ["", "two\nlines"] {
+        let err = h
+            .handle_capability_call(json!({"capability": "cap", "operation": "op", "gate": bad}))
+            .await
+            .expect_err("an unusable gate name");
+        assert_eq!(err, "Invalid gate name");
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_names_a_gate_but_must_stay_local_is_refused() {
+    let h = ipc_handler();
+    let peer =
+        MockRemoteGate::spawn(Some(json!({ "capabilities": ["cap"] })), json!({}), None).await;
+    h.test_init_mesh_with_peers("gate-n", &[(String::from("far-gate"), peer.addr(), true)]).await;
+
+    let err = h
+        .handle_capability_call(json!({
+            "capability": "cap", "operation": "op", "gate": "far-gate", "routing": "local",
+        }))
+        .await
+        .expect_err("routing=local and another gate cannot both hold");
+    assert!(err.contains("routing=local"), "unexpected: {err}");
+    assert_eq!(peer.connection_count(), 0);
+}
+
+#[tokio::test]
+async fn a_call_that_names_this_gate_is_served_here() {
+    let h = ipc_handler();
+    let peer =
+        MockRemoteGate::spawn(Some(json!({ "capabilities": ["cap"] })), json!({}), None).await;
+    h.test_init_mesh_with_peers("gate-n", &[(String::from("far-gate"), peer.addr(), true)]).await;
+
+    // Nothing here provides it, and the call was for this gate: it is not sent on, whatever
+    // the routing says.
+    for routing in ["local", "any"] {
+        let err = h
+            .handle_capability_call(json!({
+                "capability": "cap", "operation": "op", "gate": "local", "routing": routing,
+            }))
+            .await
+            .expect_err("no local provider");
+        assert!(err.contains("No local provider"), "routing={routing}: {err}");
+        assert_eq!(peer.connection_count(), 0, "routing={routing}: sent to another gate");
+    }
+}
+
+#[tokio::test]
+async fn relay_forward_delivers_to_the_peer_it_names() {
+    let h = ipc_handler();
+    let other_calls = Arc::new(Mutex::new(Vec::new()));
+    let named_calls = Arc::new(Mutex::new(Vec::new()));
+    let other = MockRemoteGate::spawn(
+        Some(json!({ "capabilities": ["storage"] })),
+        json!({ "from": "other" }),
+        Some(Arc::clone(&other_calls)),
+    )
+    .await;
+    let named = MockRemoteGate::spawn(
+        Some(json!({ "capabilities": ["storage"] })),
+        json!({ "from": "named" }),
+        Some(Arc::clone(&named_calls)),
+    )
+    .await;
+    h.test_init_mesh_with_peers(
+        "gate-n",
+        &[
+            (String::from("other-gate"), other.addr(), true),
+            (String::from("named-gate"), named.addr(), true),
+        ],
+    )
+    .await;
+
+    let payload = json!({
+        "jsonrpc": "2.0", "method": "storage.list", "params": { "family_id": "default" }, "id": 7,
+    });
+    let answer = h
+        .handle_relay_forward(json!({
+            "peer_id": "named-gate",
+            "capability": "storage",
+            "payload": payload.to_string(),
+        }))
+        .await
+        .expect("the envelope is delivered");
+
+    assert_eq!(answer["gate"], "named-gate");
+    assert_eq!(answer["result"], json!({ "from": "named" }));
+    assert_eq!(other.connection_count(), 0, "the envelope went to the peer it names");
+    let seen = named_calls.lock().await;
+    assert_eq!(seen.len(), 1);
+    // The payload's own method and params are what the far gate is asked to run.
+    assert_eq!(seen[0]["capability"], "storage");
+    assert_eq!(seen[0]["operation"], "storage.list");
+    assert_eq!(seen[0]["params"], json!({ "family_id": "default" }));
+
+    let err = h
+        .handle_relay_forward(json!({
+            "peer_id": "nowhere", "capability": "storage", "payload": payload.to_string(),
+        }))
+        .await
+        .expect_err("an unknown peer");
+    assert!(err.contains("nowhere"), "unexpected: {err}");
+    assert_eq!(other.connection_count(), 0);
+}
+
+#[test]
+fn a_proof_is_made_for_an_address_and_never_for_a_host_name() {
+    use super::remote_dispatch::proof_audience;
+    let audience = |url: &str| proof_audience(&url.parse().expect("uri"));
+    assert_eq!(audience("http://192.0.2.10:7700/jsonrpc").as_deref(), Some("192.0.2.10:7700"));
+    assert_eq!(audience("http://[2001:db8::1]:7700/jsonrpc").as_deref(), Some("[2001:db8::1]:7700"));
+    // An IPv4 address written the IPv6 way is named as the far gate sees itself: IPv4.
+    assert_eq!(
+        audience("http://[::ffff:192.0.2.10]:7700/jsonrpc").as_deref(),
+        Some("192.0.2.10:7700")
+    );
+    assert_eq!(audience("http://gate.example:7700/jsonrpc"), None);
+    assert_eq!(audience("http://192.0.2.10/jsonrpc"), None, "no port, no audience");
 }
 
 // ── peer_has_capability ───────────────────────────────────────────────
