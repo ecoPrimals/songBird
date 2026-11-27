@@ -146,6 +146,14 @@ fn resolve_bare_name_to_endpoint(endpoint: &str) -> String {
         return endpoint.to_string();
     }
 
+    // A socket path as Windows writes it. biomeOS hands the provider over this way
+    // (`<runtime>\beardog-<family>.sock`). No socket file exists there: the IPC layer
+    // finds the provider through `<path>.port`. Without the scheme the adapters take
+    // the path for an HTTP address and every peer is refused.
+    if is_windows_path(endpoint) {
+        return format!("unix://{endpoint}");
+    }
+
     // Bare name (e.g. legacy primal name) — resolve to UDS socket path
     let socket_name = if endpoint.contains('.') {
         endpoint.to_string()
@@ -188,6 +196,17 @@ fn resolve_bare_name_to_endpoint(endpoint: &str) -> String {
         endpoint
     );
     endpoint.to_string()
+}
+
+/// Whether `endpoint` is an absolute path in Windows form: on a drive (`C:\run\x.sock`,
+/// `C:/run/x.sock`) or on a share (`\\host\share\x.sock`).
+fn is_windows_path(endpoint: &str) -> bool {
+    let bytes = endpoint.as_bytes();
+    endpoint.starts_with(r"\\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
 }
 
 /// Discover security provider socket from XDG runtime directory.
@@ -313,6 +332,40 @@ mod tests {
                     "Unexpected error: {msg}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_windows_socket_path_is_a_socket_not_a_web_address() {
+        // What biomeOS hands songBird on Windows for the security provider.
+        let given = r"C:\Users\me\Gaia\runtime\membrane\beardog-gaia-pi.sock";
+        assert_eq!(resolve_bare_name_to_endpoint(given), format!("unix://{given}"));
+        assert_eq!(
+            resolve_bare_name_to_endpoint("D:/run/security.sock"),
+            "unix://D:/run/security.sock"
+        );
+        assert_eq!(
+            resolve_bare_name_to_endpoint(r"\\gate\run\security.sock"),
+            r"unix://\\gate\run\security.sock"
+        );
+    }
+
+    #[test]
+    fn endpoints_that_already_say_what_they_are_are_left_alone() {
+        for given in [
+            "unix:///run/user/1000/biomeos/beardog.sock",
+            "/run/user/1000/biomeos/beardog.sock",
+            "http://127.0.0.1:9200",
+            "tarpc://127.0.0.1:8091",
+        ] {
+            assert_eq!(resolve_bare_name_to_endpoint(given), given);
+        }
+    }
+
+    #[test]
+    fn a_name_is_not_taken_for_a_windows_path() {
+        for name in ["beardog", "security.sock", "c", "c:", "host:9200", "C:relative.sock"] {
+            assert!(!is_windows_path(name), "{name} is not an absolute Windows path");
         }
     }
 
