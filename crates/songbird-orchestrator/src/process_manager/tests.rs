@@ -102,6 +102,24 @@ fn test_proc_stat_parsing() {
     assert_eq!(state, 'R', "Should handle complex process names");
 }
 
+/// A pid file left from before a reboot can hold a number that now belongs to another program.
+/// PID 1 is always alive and is never Songbird: the lock must be taken, not refused.
+#[test]
+#[cfg(target_os = "linux")]
+fn pid_file_naming_another_live_program_is_stale() {
+    let temp_dir = env::temp_dir();
+    let pid_file = temp_dir.join(format!("songbird_reused_{}.pid", process::id()));
+    fs::write(&pid_file, "1").expect("write pid");
+
+    let manager = ProcessManager::with_pid_file(pid_file.clone());
+    assert!(manager.is_process_running(1), "PID 1 is alive");
+    assert!(!manager.is_instance_running(1), "and it is not Songbird");
+
+    let _guard = manager.acquire_lock().expect("a reused number must not hold the lock");
+    let now = fs::read_to_string(&pid_file).expect("read pid");
+    assert_eq!(now.trim(), process::id().to_string());
+}
+
 #[test]
 fn singleton_guard_drop_removes_pid_file() {
     let temp_dir = env::temp_dir();
