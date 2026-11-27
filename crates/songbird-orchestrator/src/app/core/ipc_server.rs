@@ -92,7 +92,8 @@ impl SongbirdOrchestrator {
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(DEFAULT_IPC_LISTEN_PORT);
 
-        let bind_host = &self._config.network.bind_host;
+        // No lineage proof can ride on this listener: with the gate enforcing it stays on this host.
+        let bind_host = &crate::app::plain_listeners::host(&self._config.network.bind_host);
         let listen_addr = format!("{bind_host}:{ipc_port}");
 
         info!("🎧 Starting TCP IPC server (non-Unix platform: {})", std::env::consts::OS);

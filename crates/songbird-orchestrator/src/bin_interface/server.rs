@@ -160,8 +160,12 @@ pub async fn run_server(args: ServerArgs) -> Result<()> {
 
     let effective_listen = args.listen.clone().or_else(|| {
         if args.socket.is_none() {
-            let addr =
-                format!("{}:{}", songbird_types::constants::PRODUCTION_BIND_ADDRESS, actual_port);
+            // Derived, not asked for: with the lineage gate enforcing it stays on this host,
+            // and the mesh port's network side belongs to the door alone.
+            let host = crate::app::plain_listeners::host(
+                songbird_types::constants::PRODUCTION_BIND_ADDRESS,
+            );
+            let addr = format!("{host}:{actual_port}");
             tracing::info!(
                 "   TCP JSON-RPC: {} (derived from --port per wateringHole standard)",
                 addr

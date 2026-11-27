@@ -16,6 +16,7 @@ pub mod health;
 pub mod http_server; // Public for E2E tests
 pub mod initialization; // v3.10.3 (Jan 6): Smart refactoring - component initialization
 pub mod network;
+pub(crate) mod plain_listeners; // plain TCP JSON-RPC listeners stay on this host while the lineage gate enforces
 pub mod security_setup; // v3.10.3 (Jan 6): Smart refactoring - capability-based security discovery
 pub mod startup;
 pub mod startup_orchestration; // v4.0.0 (Feb 6): Deep Debt - 7-stage startup extraction (275→20 lines per stage)
