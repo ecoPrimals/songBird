@@ -28,7 +28,8 @@ impl ProcessManager {
         if self.pid_file.exists() {
             let existing_pid = self.read_pid_file()?;
 
-            if self.is_process_running(existing_pid) {
+            // The number alone is not enough: after a reboot it belongs to whatever started next.
+            if self.is_instance_running(existing_pid) {
                 self.print_duplicate_error(existing_pid)?;
 
                 let identity_msg = self
@@ -41,7 +42,10 @@ impl ProcessManager {
                     "Another Songbird instance{identity_msg} is already running (PID: {existing_pid})"
                 );
             }
-            warn!("Found stale PID file (PID {} not running), cleaning up", existing_pid);
+            warn!(
+                "Found stale PID file (PID {} is not a running Songbird), cleaning up",
+                existing_pid
+            );
             self.remove_pid_file()?;
         }
 
