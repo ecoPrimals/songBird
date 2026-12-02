@@ -35,6 +35,47 @@ pub struct DromedaryConfig {
     /// Blackwall configuration
     #[serde(default)]
     pub blackwall: BlackwallConfig,
+
+    /// Optional mesh roster — layers co-mingle; faces stay orthogonal.
+    /// Loaded from the same process when present; ignored by older edges.
+    #[serde(default)]
+    pub mesh: Option<MeshConfig>,
+}
+
+/// Peer roster so layer dromedaries can hand traffic across mouths without nesting bodies.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MeshConfig {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub edge: String,
+    #[serde(default)]
+    pub peers: Vec<MeshPeer>,
+    #[serde(default)]
+    pub faces: MeshFaces,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MeshPeer {
+    pub id: String,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub org: String,
+    #[serde(default)]
+    pub edge: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MeshFaces {
+    #[serde(default)]
+    pub me: String,
+    #[serde(default)]
+    pub science: String,
+    #[serde(default)]
+    pub earth: String,
+    #[serde(default)]
+    pub tube: String,
 }
 
 /// A single site block — the crushed equivalent of one Caddyfile site{} block.

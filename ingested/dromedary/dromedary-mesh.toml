@@ -1,0 +1,41 @@
+# Dromedary mesh roster — layers co-mingle; faces stay orthogonal.
+# Living edge config: dromedary.toml
+# Law: wateringHole/foundations/DROMEDARY_MESH.md
+
+version = 1
+edge = "deploy"
+
+[[peers]]
+id = "deploy"
+layer = "deploy"
+org = "protoKarya"
+edge = true
+
+[[peers]]
+id = "primal"
+layer = "primal"
+org = "ecoPrimals"
+
+[[peers]]
+id = "spring"
+layer = "spring"
+org = "syntheticChemistry"
+
+[[peers]]
+id = "garden"
+layer = "garden"
+org = "sporeGarden"
+
+[[peers]]
+id = "record"
+layer = "record"
+org = "defendDetroit"
+
+[faces]
+me = "https://kevin.primals.eco/"
+science = "https://protokarya.github.io/sporePrint/"
+earth = "https://hud.primals.eco/"
+tube = "https://ecoprimals.github.io/nestgate.io/"
+
+# Every peer should expose these path aliases (redirect, never nest):
+#   /to/me /to/science /to/earth /to/tube
