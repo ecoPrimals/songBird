@@ -75,6 +75,61 @@ pub fn is_process_running(pid: u32) -> bool {
     }
 }
 
+/// Whether `pid` is a live process running this same program.
+///
+/// Use this, not [`is_process_running`], to decide whether a pid file still names a live
+/// instance. A pid file outlives a reboot, and the kernel hands the number in it to whatever
+/// starts next. On Linux that can even be a *thread* of another program: a thread has a
+/// `/proc/<n>/stat` of its own, so [`is_process_running`] says yes for it, and an instance
+/// that is long gone keeps the lock for as long as the other program runs.
+#[must_use]
+pub fn is_same_program_running(pid: u32) -> bool {
+    if !is_process_running(pid) {
+        return false;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if pid == std::process::id() {
+            return true;
+        }
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let theirs = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        let ours = fs::read_to_string("/proc/self/comm").unwrap_or_default();
+        let same = proc_entry_is_program(pid, &status, theirs.trim(), ours.trim());
+        if !same {
+            debug!("PID {pid} is alive but is not this program (it is '{}')", theirs.trim());
+        }
+        same
+    }
+
+    // Windows: `is_process_running` already counts only an image of this program.
+    // Other platforms: no cheap way to tell, so the number alone decides, as before.
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+/// The decision behind [`is_same_program_running`] on Linux, on text already read from `/proc`.
+///
+/// `status` is `/proc/<pid>/status`; the names are `/proc/<pid>/comm` and `/proc/self/comm`.
+/// The entry counts when it is a process and not a thread (its thread-group ID is its own
+/// number) and carries this program's name. A copy started under a longer name
+/// (`songbird.before-x`) is still this program; the kernel cuts names at 15 characters, so
+/// one name being the start of the other is as close as the comparison can get.
+#[cfg(any(target_os = "linux", test))]
+fn proc_entry_is_program(pid: u32, status: &str, their_name: &str, our_name: &str) -> bool {
+    let leader = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Tgid:"))
+        .and_then(|value| value.trim().parse::<u32>().ok());
+    if leader != Some(pid) || their_name.is_empty() || our_name.is_empty() {
+        return false;
+    }
+    their_name.starts_with(our_name) || our_name.starts_with(their_name)
+}
+
 #[cfg(windows)]
 fn tasklist_check(pid: u32) -> bool {
     use std::os::windows::process::CommandExt;
@@ -222,6 +277,58 @@ mod tests {
         if std::path::Path::new("/proc/1/stat").exists() {
             assert!(is_process_running(1), "PID 1 (init/systemd) should be running");
         }
+    }
+
+    #[test]
+    fn current_process_is_this_program() {
+        assert!(is_same_program_running(std::process::id()));
+    }
+
+    #[test]
+    fn nonexistent_pid_is_not_this_program() {
+        assert!(!is_same_program_running(999_999));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pid_one_is_running_but_is_not_this_program() {
+        if std::path::Path::new("/proc/1/stat").exists() {
+            assert!(!is_same_program_running(1), "init is alive, and it is not this program");
+        }
+    }
+
+    /// What eastGate had on 2026-11-27: the lock held 2070 from the boot before, and after the
+    /// reboot 2070 was a thread of turnserver (process 1929). 46 starts failed on it.
+    #[test]
+    fn a_thread_of_another_program_does_not_hold_the_lock() {
+        let status = "Name:\tturnserver\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t1929\nNgid:\t0\nPid:\t2070\nPPid:\t1\n";
+        assert!(!proc_entry_is_program(2070, status, "turnserver", "songbird"));
+    }
+
+    #[test]
+    fn another_program_with_the_reused_number_does_not_hold_the_lock() {
+        let status = "Name:\tturnserver\nTgid:\t2070\nPid:\t2070\n";
+        assert!(!proc_entry_is_program(2070, status, "turnserver", "songbird"));
+    }
+
+    #[test]
+    fn a_thread_of_this_program_is_not_an_instance() {
+        let status = "Name:\ttokio-runtime-w\nTgid:\t1929\nPid:\t2070\n";
+        assert!(!proc_entry_is_program(2070, status, "songbird", "songbird"));
+    }
+
+    #[test]
+    fn this_program_holds_the_lock_also_under_a_longer_name() {
+        let status = "Name:\tsongbird\nTgid:\t2070\nPid:\t2070\n";
+        assert!(proc_entry_is_program(2070, status, "songbird", "songbird"));
+        assert!(proc_entry_is_program(2070, status, "songbird.before", "songbird"));
+        assert!(proc_entry_is_program(2070, status, "songbird", "songbird.before"));
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_read_does_not_hold_the_lock() {
+        assert!(!proc_entry_is_program(2070, "", "", "songbird"));
+        assert!(!proc_entry_is_program(2070, "Name:\tsongbird\n", "songbird", "songbird"));
     }
 
     #[test]

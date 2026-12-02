@@ -96,7 +96,7 @@ pub(super) fn try_remove_stale_pid(path: &Path, label: &str) {
         }
         return;
     };
-    if !songbird_types::process_ops::is_process_running(pid) && fs::remove_file(path).is_ok() {
-        info!("🧹 Removed stale legacy PID file: {label} (PID {pid} not running)");
+    if !songbird_types::process_ops::is_same_program_running(pid) && fs::remove_file(path).is_ok() {
+        info!("🧹 Removed stale legacy PID file: {label} (PID {pid} is not a running Songbird)");
     }
 }
