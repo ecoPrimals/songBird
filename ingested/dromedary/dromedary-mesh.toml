@@ -1,6 +1,11 @@
 # Dromedary mesh roster — layers co-mingle; faces stay orthogonal.
 # Living edge config: dromedary.toml
 # Law: wateringHole/foundations/DROMEDARY_MESH.md
+#
+# FROM is required. TO is required.
+#   /from/{me|science|earth|tube}/to/{me|science|earth|tube}
+#   /from/{mouth}          → declare standing on that mouth
+#   /to/{mouth}            → edge shortcut, stamps from=edge
 
 version = 1
 edge = "deploy"
@@ -37,5 +42,8 @@ science = "https://protokarya.github.io/sporePrint/"
 earth = "https://hud.primals.eco/"
 tube = "https://ecoprimals.github.io/nestgate.io/"
 
-# Every peer should expose these path aliases (redirect, never nest):
-#   /to/me /to/science /to/earth /to/tube
+[grammar]
+from_to = "/from/{src}/to/{dst}"
+from_only = "/from/{src}"
+to_only_edge = "/to/{dst}"
+query = "from={src}"
