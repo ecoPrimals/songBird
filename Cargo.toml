@@ -117,7 +117,7 @@ workspace = true
 songbird-process-env = { path = "crates/songbird-process-env" }
 
 # Canonical ecosystem types (shared across all organisms)
-cellmembrane-types = { path = "../../gardens/cellMembrane/crates/cellmembrane-types" }
+cellmembrane-types = { path = "../../protoKarya/cellMembrane/crates/cellmembrane-types" }
 
 # Async
 tokio = { version = "1.48", features = [
