@@ -1,3 +1,4 @@
+/* MEITOU protein · songbird-client twin */
 /**
  * Songbird JSON-RPC JavaScript/Node.js Client
  * Universal Gateway Client for Songbird Orchestrator

@@ -35,12 +35,13 @@ blocked_cidrs = [
 ]
 poison_body = "403 - BLACKWALL. Sovereign infrastructure. AGPL-3.0-or-later."
 
-# === CIS FACE - nestgate.io ===
+# === CIS FACE - nestgate.io → gaia-hud :8095 (not gate Aperture stub) ===
 [[sites]]
-hostnames = ["nestgate.io", "www.nestgate.io", "api.nestgate.io", "tower.nestgate.io", "beacon.nestgate.io", "mcp.nestgate.io", "agent.nestgate.io"]
+hostnames = ["nestgate.io", "www.nestgate.io", "hud.nestgate.io", "gaia.nestgate.io", "api.nestgate.io", "tower.nestgate.io", "beacon.nestgate.io", "mcp.nestgate.io", "agent.nestgate.io"]
+compress = true
 [sites.backend]
 type = "proxy"
-upstream = "127.0.0.1:8443"
+upstream = "http://127.0.0.1:8095"
 
 # === OUTER TRANS - primals.eco (gate handles host routing) ===
 [[sites]]
