@@ -53,6 +53,7 @@ mod dispatch;
 pub mod drawbridge;
 pub mod drawbridge_auth;
 mod drawbridge_proxy;
+mod graph_delegate;
 mod gossip_relay;
 mod http;
 mod http_proxy;
@@ -76,6 +77,7 @@ pub use crate::service_types::{
 };
 pub use drawbridge::{DrawbridgeConfig, serve_drawbridge};
 pub use drawbridge_auth::DrawbridgeRoute;
+pub use graph_delegate::GraphIntelligenceDelegate;
 pub use http_proxy::{CapabilityProxyRouter, ProxyRoute};
 
 /// A single gossip topic subscription — a local primal registered interest in a topic.
@@ -159,6 +161,9 @@ pub struct IpcServiceHandler {
     ipc_pool: Arc<ipc_pool::IpcConnectionPool>,
     /// Topic-based gossip subscriptions — local primals register interest and receive proactive delivery.
     gossip_subscriptions: Arc<std::sync::RwLock<GossipSubscriptionRegistry>>,
+    /// Graph intelligence delegate for `graph.validate` (orchestrator-injected;
+    /// `None` on standalone handlers leaves the method honestly unavailable).
+    graph_delegate: Option<Arc<dyn GraphIntelligenceDelegate>>,
 }
 
 impl IpcServiceHandler {
@@ -192,6 +197,17 @@ impl IpcServiceHandler {
         }
 
         caps
+    }
+
+    /// Attach the graph intelligence delegate so `graph.validate` routes on
+    /// every door (UDS, Windows TCP fallback, HTTP).
+    #[must_use]
+    pub fn with_graph_intelligence(
+        mut self,
+        delegate: Arc<dyn GraphIntelligenceDelegate>,
+    ) -> Self {
+        self.graph_delegate = Some(delegate);
+        self
     }
 }
 

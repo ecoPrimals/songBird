@@ -209,11 +209,15 @@ impl<'a> StartupOrchestrator<'a> {
         let shared_registry = Arc::new(tokio::sync::RwLock::new(
             songbird_universal_ipc::registry::ServiceRegistry::new(),
         ));
-        let shared_ipc_handler =
-            Arc::new(songbird_universal_ipc::service::IpcServiceHandler::with_federation_state(
+        let shared_ipc_handler = Arc::new(
+            songbird_universal_ipc::service::IpcServiceHandler::with_federation_state(
                 Arc::clone(&shared_registry),
                 Arc::clone(&self.orchestrator.federation_state),
-            ));
+            )
+            .with_graph_intelligence(Arc::new(
+                crate::ipc::handlers::graph_intelligence::OrchestratorGraphDelegate::new(),
+            )),
+        );
         info!("✅ Shared IPC handler created (HTTP/UDS unified state)");
 
         // Log proxy routes registered from SONGBIRD_PROXY_ROUTES env

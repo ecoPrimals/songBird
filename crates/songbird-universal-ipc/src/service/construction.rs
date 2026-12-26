@@ -164,6 +164,7 @@ impl IpcServiceHandler {
             gossip_subscriptions: Arc::new(std::sync::RwLock::new(
                 super::GossipSubscriptionRegistry::default(),
             )),
+            graph_delegate: None,
         }
     }
 

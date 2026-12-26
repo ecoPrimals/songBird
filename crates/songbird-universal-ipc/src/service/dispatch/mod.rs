@@ -24,7 +24,8 @@ use mesh::dispatch_mesh;
 use network::dispatch_network;
 use serde_json::Value;
 use songbird_types::json_rpc_method::{
-    AcmeMethod, CapabilitiesMethod, HttpMethod, JsonRpcMethod, RouteMethod, TowerMethod,
+    AcmeMethod, CapabilitiesMethod, GraphMethod, HttpMethod, JsonRpcMethod, RouteMethod,
+    TowerMethod,
 };
 
 /// Domain-routed JSON-RPC dispatch for [`IpcServiceHandler`].
@@ -84,6 +85,13 @@ impl IpcServiceDispatch for IpcServiceHandler {
             JsonRpcMethod::Gossip(_) => dispatch_gossip(self, method, params).await,
             JsonRpcMethod::Content(_) => dispatch_content(self, method, params).await,
 
+            JsonRpcMethod::Graph(GraphMethod::Validate) => {
+                self.handle_graph_validate(params).await
+            }
+            JsonRpcMethod::Graph(_) => Err(String::from(
+                "graph intelligence beyond validate is not wired on this transport",
+            )),
+
             JsonRpcMethod::Stun(_)
             | JsonRpcMethod::Igd(_)
             | JsonRpcMethod::Relay(_)
@@ -105,5 +113,17 @@ impl JsonRpcHandler for IpcServiceHandler {
             Err(e) => return Err(e.into_message()),
         };
         <Self as IpcServiceDispatch>::handle(self, method, params).await
+    }
+}
+
+impl IpcServiceHandler {
+    /// Route `graph.validate` to the injected graph intelligence delegate.
+    pub(super) async fn handle_graph_validate(&self, params: Value) -> Result<Value, String> {
+        match &self.graph_delegate {
+            Some(delegate) => delegate.validate_graph(&params),
+            None => Err(String::from(
+                "graph.validate unavailable: no graph intelligence delegate attached",
+            )),
+        }
     }
 }

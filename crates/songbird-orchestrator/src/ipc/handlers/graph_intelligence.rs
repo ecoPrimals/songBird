@@ -226,6 +226,47 @@ pub async fn validate_coordination_pattern_json(
     serde_json::to_value(result).map_err(|e| JsonRpcError::internal_error(e.to_string()))
 }
 
+// ============================================================================
+// Shared-door delegate (universal-ipc seam)
+// ============================================================================
+
+/// Bridge: orchestrator graph validator → universal-ipc shared-door delegate.
+///
+/// The shared IPC handler (every transport, including the Windows TCP
+/// fallback) dispatches `graph.validate` through
+/// `songbird_universal_ipc::service::GraphIntelligenceDelegate`; this
+/// implementation owns the orchestrator's [`GraphValidator`].
+pub struct OrchestratorGraphDelegate {
+    validator: crate::graph::GraphValidator,
+}
+
+impl OrchestratorGraphDelegate {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            validator: crate::graph::GraphValidator::new(),
+        }
+    }
+}
+
+impl Default for OrchestratorGraphDelegate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl songbird_universal_ipc::service::GraphIntelligenceDelegate for OrchestratorGraphDelegate {
+    fn validate_graph(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let graph: crate::graph::Graph = serde_json::from_value(params.clone())
+            .map_err(|e| format!("Failed to parse graph: {e}"))?;
+        let result = self.validator.validate(&graph);
+        serde_json::to_value(result).map_err(|e| format!("serialize validation result: {e}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test assertions")]
